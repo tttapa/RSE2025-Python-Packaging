@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+
+    <title>Publishing portable Python bindings for C, C++ and Fortran codes</title>
+
+    <meta name="description"
+        content="Thanks to its rapid scripting and prototyping capabilities, Python has become a dominant language across research and industry. The powerful extension system allows performance-oriented Python code to make use of native libraries written in (a combination of) C, C++ and Fortran. This talk outlines the process of exposing existing native code to Python, presenting a reusable workflow for building, packaging and distributing Python bindings. Although writing or generating the binding code itself is relatively straightforward (using e.g. nanobind, pybind11 or SWIG), the process of turning such bindings into proper Python packages that can be used by others can be rather daunting. We therefore introduce the py-build- cmake package, an open-source build tool that simplifies the creation of Python Wheel packages containing native code: https://github.com/tttapa/py-build-cmake. By means of a reusable example project, we cover dependency management (including the installation of native dependencies through the Conan package manager), (cross-)compilation of native code and the corresponding Python bindings using CMake, continuous integration (CI) workflows for building packages for a wide range of platforms, and distribution of the resulting packages using the Python Package Index (PyPI). Finally, we use the alpaqa and QPALM solvers for numerical optimization as case studies to highlight some common patterns and best practices.">
+    <meta name="author" content="Pieter Pas, Panagiotis Patrinos">
+
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <link rel="stylesheet" href="node_modules/reveal.js/dist/reset.css">
+    <link rel="stylesheet" href="node_modules/reveal.js/dist/reveal.css">
+    <link rel="stylesheet" href="node_modules/reveal.js/dist/theme/serif.css" id="theme">
+
+    <!-- Theme used for syntax highlighting of code -->
+    <link rel="stylesheet" href="node_modules/reveal.js/plugin/highlight/monokai.css">
+
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+    <div class="reveal">
+
+        <!-- Any section element inside of this container is displayed as a slide -->
+        <div class="slides">
+            <section>
+                <div style="display: flex; flex-direction: column; justify-content: space-around; height: 700px;">
+                    <div>
+                        <h3>Publishing portable Python bindings for C, C++ and Fortran codes</h3>
+                        <hr>
+                        <p>
+                            <small><a href="https://github.com/tttapa">Pieter Pas</a><code>,&emsp;</code><a
+                                    href="https://homes.esat.kuleuven.be/~ppatrino/index.html">Panagiotis
+                                    Patrinos</a></small>
+                        </p>
+                    </div>
+                </div>
+                <div
+                    style="text-align: right; font-size: 0.5em; color: var(--r-link-color); opacity: 0.7; height: 0; overflow: visible;">
+                    <div style="display: inline-block; text-align: left;">
+                        <kbd>Space</kbd>:&nbsp; Next slide<br>
+                        <kbd>Shift</kbd>+<kbd>Space</kbd>:&nbsp; Previous slide<br>
+                        <kbd>←</kbd>/<kbd>→</kbd>:&nbsp; Previous/next chapter<br>
+                        <kbd>Esc</kbd>:&nbsp; Overview&nbsp;
+                        <kbd>F11</kbd>:&nbsp; Full screen
+                    </div>
+                </div>
+            </section>
+
+            <section class="full">
+                <h3>Outline</h3>
+                <hr>
+                <ol style="margin-top: 1.5em;">
+                    <li><a style="font-family: inherit;" href="#/sec-motivation">Motivation</a></li>
+                    <li><a style="font-family: inherit;" href="#/sec-bindings">Python bindings</a></li>
+                    <li><a style="font-family: inherit;" href="#/sec-building">Building and installing Python
+                            packages</a></li>
+                    <li><a style="font-family: inherit;" href="#/sec-project">Example project</a></li>
+                    <li><a style="font-family: inherit;" href="#/sec-publishing">Publishing Python packages</a></li>
+                    <li><a style="font-family: inherit;" href="#/sec-dependencies">Installing build dependencies</a>
+                    </li>
+                    <li><a style="font-family: inherit;" href="#/sec-conclusion">Conclusion</a></li>
+                </ol>
+            </section>
+
+            <section>
+                <section id="sec-motivation">
+                    <h3>Motivation</h3>
+                    <hr>
+                </section>
+
+                <section class="full">
+                    <h4>Why provide Python bindings?</h4>
+                    <hr>
+                    <ul>
+                        <li><b>Fast prototyping and iteration</b>
+                            <ul>
+                                <li>Implement performance-critical routines in a native language</li>
+                                <li>Load and process data in Python</li>
+                                <li>Call performance-critical routines from Python</li>
+                                <li>Plot results in Python</li>
+                            </ul>
+                        </li>
+                        <li><b>Leverage existing Python libraries and frameworks</b>
+                        </li>
+                        <li><b>Reach a wider audience</b>
+                            <ul>
+                                <li>Python has become a lingua franca in many scientific and engineering fields</li>
+                                <li>Easier for users to try out</li>
+                                <li>Easier for reviewers to check research code</li>
+                            </ul>
+                        </li>
+                        <li><b>With modern tools, creating and distributing Python bindings<br>is easier than ever</b>
+                        </li>
+                    </ul>
+                </section>
+            </section>
+
+            <section>
+                <section id="sec-bindings">
+                    <h3>Writing Python bindings</h3>
+                    <hr>
+                </section>
+
+                <section class="full">
+                    <h4>Writing Python bindings: the Python C API</h4>
+                    <hr>
+                    <pre data-id="code-animation"><code class="hljs c" data-trim data-line-numbers="1-4|6-7|9-13|15-24|26-49"><script type="text/template">
+                        /* This is the addition function we wish to expose to Python. */
+                        long add(long a, long b) {
+                            return a + b;
+                        }
+
+                        #define PY_SSIZE_T_CLEAN
+                        #include <Python.h>
+
+                        /* Docstring for our Python module. */
+                        PyDoc_STRVAR(
+                            docstring,
+                            "Simple module that adds integers. "
+                            "Based loosely on https://docs.python.org/3/extending/extending.html");
+
+                        /* Wrapper for our 'add' function, using the Python C API to get the function
+                        arguments as integers, and to return the result as a Python object. */
+                        static PyObject *add_module_add(PyObject *self, PyObject *args) {
+                            (void)self;
+                            long a, b;
+                            if (!PyArg_ParseTuple(args, "ll", &a, &b))
+                                return NULL;
+                            long result = add(a, b);
+                            return PyLong_FromLong(result);
+                        }
+
+                        /* Define the functions/methods that this module exports. */
+                        static PyMethodDef AddModuleMethods[] = {
+                            {"add", add_module_add, METH_VARARGS, "Add two integers."},
+                            {NULL, NULL, 0, NULL}, /* Sentinel */
+                        };
+
+                        /* Define the actual module. */
+                        static struct PyModuleDef add_module = {
+                            PyModuleDef_HEAD_INIT,
+                            "_add_module", /* name of module */
+                            docstring,     /* module documentation, may be NULL */
+                            -1,            /* size of per-interpreter state of the module,
+                                        or -1 if the module keeps state in global variables. */
+                            AddModuleMethods,
+                            NULL,
+                            NULL,
+                            NULL,
+                            NULL,
+                        };
+
+                        /* The main entry point that is called by Python when our module is imported. */
+                        PyMODINIT_FUNC PyInit__add_module(void) {
+                            return PyModule_Create(&add_module);
+                        }
+
+                    </script></code></pre>
+                </section>
+                <section class="full">
+                    <h4>Writing Python bindings: the Python C API</h4>
+                    <hr>
+                    <ul>
+                        <li><b>Low-level</b>
+                            <ul>
+                                <li>Manual parsing of function arguments</li>
+                                <li>Manual type checking</li>
+                                <li>Manual error handling</li>
+                                <li>Manual memory management</li>
+                            </ul>
+                        </li>
+                        <li><b>Boilerplate</b>
+                            <ul>
+                                <li>Method tables, module definitions ...</li>
+                                <li>Reference counting</li>
+                            </ul>
+                        </li>
+                        <li><a
+                                href="https://docs.python.org/3/extending/extending.html">docs.python.org/3/extending/extending.html</a>
+                        </li>
+                    </ul>
+                </section>
+
+                <section class="full">
+                    <h4>Writing Python bindings: higher-level tools</h4>
+                    <hr>
+                    Write bindings in C++:
+                    <pre data-id="code-animation"><code class="hljs cpp" data-trim data-line-numbers="1-4|6-7|9-16"><script type="text/template">
+                        /* This is the addition function we wish to expose to Python. */
+                        long add(long a, long b) {
+                            return a + b;
+                        }
+
+                        #include <pybind11/pybind11.h>
+                        using namespace pybind11::literals;
+
+                        PYBIND11_MODULE(add_module, m) {
+                            m.doc() = "Module for adding integers";
+                            m.def("add",              // function name in Python
+                                  add,                // C++ function
+                                  "a"_a, "b"_a,       // Argument names in Python
+                                  "Adds two integers" // Docstring in Python
+                            );
+                        }
+                    </script></code></pre>
+                    <br>
+                    Import the compiled module in Python:
+                    <pre data-id="code-animation"><code class="hljs py" data-trim data-line-numbers="1-2"><script type="text/template">
+                        import add_module
+                        add_module.add(2, 3)  # returns 5
+                    </script></code></pre>
+                </section>
+                <section class="full">
+                    <h4>Writing Python bindings: higher-level tools</h4>
+                    <hr>
+                    <ul>
+                        <li><b>pybind11</b> <small class="rmrk">(<a
+                                    href="https://github.com/pybind/pybind11">github.com/pybind/pybind11</a>)</small>
+                            <ul>
+                                <li>High-level bindings ─ <code>module.def("add", add, ...)</code></li>
+                                <li>Automatic conversion and type checking of function arguments</li>
+                                <li>Automatic conversion of return types to Python objects</li>
+                                <li>Type casters for standard library types and Eigen matrices</li>
+                                <li>Automatic memory management</li>
+                                <li>Exceptions</li>
+                                <li>Battle-tested and widely used</li>
+                            </ul>
+                        </li>
+                        <li><b>nanobind</b> <small class="rmrk">(<a
+                                    href="https://github.com/wjakob/nanobind">github.com/wjakob/nanobind</a>)</small>
+                            <ul>
+                                <li>Modern successor to pybind11</li>
+                                <li>Smaller and faster</li>
+                                <li>Nice <code>ndarray</code> abstractions</li>
+                            </ul>
+                        </li>
+                    </ul>
+                </section>
+
+                <section class="full">
+                    <h4>Writing Python bindings: higher-level tools</h4>
+                    <hr>
+                    <ul>
+                        <li><b>SWIG</b> <small class="rmrk">(<a
+                                    href="https://github.com/swig/swig">github.com/swig/swig</a>)</small>
+                            <ul>
+                                <li>Code generation based on interface file</li>
+                                <li>Supports many target languages (Python, Matlab, R, Java, C#, ...)</li>
+                            </ul>
+                        </li>
+                        <pre data-id="code-animation"><code class="hljs c" data-trim data-line-numbers=""><script type="text/template">
+                        %module add_module
+                        %{
+                        #include <cstdint>
+                        %}
+                        %include "stdint.i"
+                        %rename(__version__) version;
+                        %inline %{
+                        extern int32_t add(int32_t a, int32_t b);
+                        extern const char *const version;
+                        %}
+                    </script></code></pre>
+
+                        <li><b>ctypes</b>
+                            <ul>
+                                <li>Load shared libraries at runtime</li>
+                                <li>Use existing C API</li>
+                                <li>Manual type conversions and memory management</li>
+                            </ul>
+                        </li>
+                    </ul>
+                </section>
+
+                <section class="full">
+                    <h4>Writing Python bindings: lifetime management</h4>
+                    <hr>
+                    <ul>
+                        <li>Avoid memory leaks and use-after-free bugs</li>
+                        <li>Lifetime management in C++ first <small class="rmrk">(RAII)</small></li>
+                        <li>Let <code>pybind11</code> or <code>nanobind</code> manage lifetimes for bindings</li>
+                    </ul>
+                    <br>
+                    <br>
+                    <small>Example from the QPALM solver</small> <small class=rmrk>(<a
+                            href="https://github.com/kul-optec/QPALM">github.com/kul-optec/QPALM</a>)</small>
+                    <pre data-id="code-animation" width="100%"><code class="hljs cpp" data-trim data-line-numbers=""><script type="text/template">
+                        // C struct with owning raw pointers
+                        typedef struct ladel_sparse_matrix {
+                            int nzmax, nrow, ncol;
+                            int *p;           ///< column pointers (size ncol+1)
+                            int *i;           ///< row pointers (size nzmax)
+                            double *x;        ///< numerical values (size nzmax)
+                        } ladel_sparse_matrix;
+
+                        struct ladel_sparse_matrix_deleter {
+                            void operator()(ladel_sparse_matrix *mat) const { ladel_sparse_free(mat); }
+                        };
+
+                        /// Smart pointer that automatically cleans up an owning ladel_sparse_matrix object.
+                        using ladel_sparse_matrix_ptr = std::unique_ptr<ladel_sparse_matrix, ladel_sparse_matrix_deleter>;
+                    </script></code></pre>
+                </section>
+
+                <section class="full">
+                    <h4>Writing Python bindings: lifetime management</h4>
+                    <hr>
+                    <ul>
+                        <li><b>pybind11 return value policies</b></li>
+                    </ul>
+                    <pre data-id="code-animation" width="100%"><code class="hljs cpp" data-trim data-line-numbers="1-8|2,4|10-15|13-14"><script type="text/template">
+                        struct Solver {
+                            Eigen::MatrixXd solution; // Matrix owned by solver instance
+
+                            Eigen::Ref<Eigen::MatrixXd> solve() { // Returns a non-owning view of the internal matrix
+                                // ...
+                                return solution;
+                            }
+                        };
+
+                        PYBIND11_MODULE(opt_solver, m) {
+                            pybind11::class_<Solver>(m, "Solver")
+                                .def(pybind11::init<>())
+                                // Keep the solver (which owns the matrix) alive as long as the returned view is alive
+                                .def("solve", &Solver::solve, pybind11::return_value_policy::reference_internal);
+                        }
+                    </script></code></pre>
+                </section>
+            </section>
+
+            <section>
+                <section id="sec-building">
+                    <h3>Building and installing Python packages</h3>
+                    <hr>
+                </section>
+
+                <section class="full">
+                    <h4>Building and installing Python packages</h4>
+                    <hr>
+                    <ul>
+                        <li><b><span class=alert>Metadata</span> defined in <code>pyproject.toml</code></b>
+                            <ul>
+                                <li>Package name, version, author, description, license ...</li>
+                                <li>Dependencies</li>
+                                <li>Build system requirements</li>
+                            </ul>
+                        </li>
+                        <li><b><span class=alert>Build and install</span> using <code>pip install .</code></b>
+                            <ul>
+                                <li>Builds a Wheel package as described by <code>pyproject.toml</code></li>
+                                <li>Installs the package into the current Python environment</li>
+                        </li>
+                    </ul>
+                </section>
+                <section class="full">
+                    <h4>Building and installing Python packages: <code>pyproject.toml</code></h4>
+                    <hr>
+                    <pre data-id="code-animation"><code class="hljs toml" data-trim data-line-numbers=""><script type="text/template">
+                        [project]
+                        name = "alpaqa"
+                        readme = "README.md"
+                        requires-python = ">=3.8"
+                        license = "MIT"
+                        license-files = ["LICENSE"]
+                        authors = [{ "name" = "Pieter P", "email" = "..." }]
+                        urls = { "Documentation" = "https://kul-optec.github.io/alpaqa" }
+                        dependencies = ["numpy>=2.1,<3"]
+                        dynamic = ["version", "description"]
+
+                        [build-system]
+                        requires = ["py-build-cmake~=0.5.0"]
+                        build-backend = "py_build_cmake.build"
+
+                        [tool.py-build-cmake.sdist]
+                        include = ["CMakeLists.txt", "src/ext"]
+
+                        [tool.py-build-cmake.cmake]
+                        minimum_version = "3.20"
+                        install_components = ["python_modules"]
+
+                        [tool.pytest.ini_options]
+                        testpaths = ["tests"]
+                    </script></code></pre>
+                </section>
+
+                <section class="full">
+                    <h4>Building and installing Python packages: Build backends</h4>
+                    <hr>
+                    <ul>
+                        <li><b>Build backends</b>
+                            <ul>
+                                <li>Underlying code executed by Pip to build a package</li>
+                                <li>Hooks with interfaces defined by PEP 517</li>
+                            </ul>
+                        </li>
+                        <li><b>Many choices</b>
+                            <ul>
+                                <li><a href="https://github.com/tttapa/py-build-cmake">py-build-cmake</a> — CMake build
+                                    backend <small class=rmrk>(focus of this talk)</small></li>
+                                <li><a href="https://github.com/scikit-build/scikit-build-core">scikit-build-core</a> —
+                                    CMake build backend; successor of <a
+                                        href="https://github.com/scikit-build/scikit-build">scikit-build</a></li>
+                                <li><a href="https://github.com/mesonbuild/meson-python">meson-python</a> — Meson build
+                                    backend</li>
+                                <li><a href="https://github.com/pypa/flit">flit</a> — pure-Python packaging tool and
+                                    build backend</li>
+                                <li><a href="https://python-poetry.org/">poetry-core</a> — pure-Python build backend for
+                                    the Poetry package manager</li>
+                            </ul>
+                        </li>
+                        <li><b>Modern build backends replace <code>setuptools</code></b>
+                            <ul>
+                                <li>No more <code>setup.py</code>, <code>setup.cfg</code></li>
+                            </ul>
+                        </li>
+                </section>
+            </section>
+
+            <section>
+                <section id="sec-project">
+                    <h3>Example project</h3>
+                    <hr>
+                </section>
+
+                <section class="full">
+                    <h4>Example project: directory structure</h4>
+                    <hr>
+                    <pre data-id="code-animation"><code class="hljs ada" data-trim data-line-numbers=""><script type="text/template">
+                    py-build-cmake-example
+                    ├── README.md
+                    ├── LICENSE
+                    ├── pyproject.toml         -- Python project metadata and py-build-cmake options
+                    ├── CMakeLists.txt         -- CMake build script
+                    └── src
+                        ├── ext                     -- Source code for extension modules
+                        │   └── add_module.cpp          -- pybind11 extension module written in C++
+                        └── py_build_cmake_example  -- Python package (without extension module)
+                            ├── __init__.py
+                            └── sub_package              -- Python-only sub-package
+                                ├── __init__.py
+                                └── sub.py
+                </script></code></pre>
+                </section>
+
+                <section class="full">
+                    <h4>Example project: project metadata</h4>
+                    <hr>
+                    <small><code>pyproject.toml</code></small>
+                    <pre data-id="code-animation"><code class="hljs toml" data-trim data-line-numbers=""><script type="text/template">
+                    # Standard project metadata: https://packaging.python.org/en/latest/specifications/pyproject-toml
+                    [project]
+                    name = "py-build-cmake-example"
+                    readme = "README.md"
+                    requires-python = ">=3.8"
+                    license = "MIT"
+                    license-files = ["LICENSE"]
+                    authors = [{ "name" = "Pieter P", "email" = "..." }]
+                    dependencies = []
+                    dynamic = ["version", "description"]
+                    [project.urls]
+                    Source = "https://github.com/tttapa/py-build-cmake-example"
+                    [project.optional-dependencies]
+                    test = ["pytest>=7.2.0,<9"]
+
+                    # We use py-build-cmake as the build backend to build the extension module using CMake
+                    [build-system]
+                    requires = ["py-build-cmake~=0.5.0"]
+                    build-backend = "py_build_cmake.build"
+
+                    [tool.py-build-cmake.cmake]
+                    minimum_version = "3.25"
+                    build_type = "Release"
+                    install_components = ["python_modules"]
+                </script></code></pre>
+                </section>
+
+                <section class="full">
+                    <h4>Example project: C++ Python bindings</h4>
+                    <hr>
+                    <small><code>src/ext/add_module.cpp</code></small>
+                    <pre data-id="code-animation"><code class="hljs cpp" data-trim data-line-numbers=""><script type="text/template">
+                    #include <pybind11/pybind11.h>
+                    using namespace pybind11::literals;
+
+                    long add(long a, long b) {
+                        return a + b;
+                    }
+
+                    PYBIND11_MODULE(MODULE_NAME, m) {
+                        m.doc() = "Example extension module for adding integers.";
+                        m.def("add",              // function name in Python
+                              add,                // C++ function
+                              "a"_a, "b"_a,       // Argument names in Python
+                              "Adds two integers" // Docstring in Python
+                        );
+                    }
+                </script></code></pre>
+                </section>
+
+                <section class="full">
+                    <h4>Example project: CMake build system</h4>
+                    <hr>
+                    <small><code>CMakeLists.txt</code></small>
+                    <pre data-id="code-animation"><code class="hljs cmake" data-trim data-line-numbers=""><script type="text/template">
+                    cmake_minimum_required(VERSION 3.25)
+                    project(py-build-cmake-example VERSION 0.5.0)
+
+                    # Find the Python interpreter, development files and the pybind11 library
+                    find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module)
+                    find_package(pybind11 REQUIRED)
+
+                    # Compile the Python extension module
+                    pybind11_add_module(add_module MODULE "src/ext/add_module.cpp")
+                    target_compile_definitions(add_module PRIVATE
+                        MODULE_NAME=add_module VERSION_INFO="${PROJECT_VERSION}")
+
+                    # Install the module into the package directory
+                    install(TARGETS add_module EXCLUDE_FROM_ALL
+                            COMPONENT python_modules
+                            DESTINATION ${PY_BUILD_CMAKE_IMPORT_NAME})
+                </script></code></pre>
+                </section>
+                <section class="full">
+                    <h4>Example project: Python modules</h4>
+                    <hr>
+                    <small><code>src/py_build_cmake_example_project/__init__.py</code></small>
+                    <pre data-id="code-animation"><code class="hljs python" data-trim data-line-numbers=""><script type="text/template">
+                    """Example project using the py-build-cmake build backend and pybind11."""
+                    __version__ = '0.5.0'
+                </script></code></pre>
+                    <br>
+                    <small><code>src/py_build_cmake_example_project/sub_package/__init__.py</code></small>
+                    <pre data-id="code-animation"><code class="hljs python" data-trim data-line-numbers=""><script type="text/template">
+                    """Example package that subtracts two integers in Python."""
+                    from .sub import *
+                </script></code></pre>
+                    <br>
+                    <small><code>src/py_build_cmake_example_project/sub_package/sub.py</code></small>
+                    <pre data-id="code-animation"><code class="hljs python" data-trim data-line-numbers=""><script type="text/template">
+                    """Example module that subtracts two integers in Python."""
+
+                    def sub(a: int, b: int) -> int:
+                        """Subtracts two integers"""
+                        return a - b
+                </script></code></pre>
+                </section>
+                <section class="full">
+                    <h4>Example project: Build and install</h4>
+                    <hr>
+                    <ul>
+                        <li><b>Build binary Wheel distribution</b>: <code>python -m build --wheel</code>
+                            <pre data-id="code-animation"><code class="hljs txt" data-trim><script type="text/template">
+                        $ python -m build --wheel
+                        * Creating isolated environment: venv+pip...
+                        * Installing packages in isolated environment:
+                        - py-build-cmake~=0.5.0
+                        * Getting build dependencies for wheel...
+                        * Building wheel...
+                        loading initial cache file ~/py-build-cmake-example/build/py-build-cmake-preload.cmake
+                        -- The CXX compiler identification is GNU 11.4.0
+                        -- Found Python3: /tmp/build-env-6m99qnct/bin/python (found suitable exact version "3.12.3")
+                        -- Configuring done (0.5s)
+                        -- Generating done (0.0s)
+                        -- Build files have been written to: ~/py-build-cmake-example/build
+                        [2/2] Linking CXX shared module Release/_add_module.cpython-312-x86_64-linux-gnu.so
+                        -- Installing: /tmp/tmp4eru60i7/staging/py_build_cmake_example/_add_module.cpython-312-x86_64-linux-gnu.so
+                        Successfully built py_build_cmake_example-0.5.0-cp312-cp312-linux_x86_64.whl
+                    </script></code></pre>
+                        </li>
+                        <li><b>Create source distribution</b>: <code>python -m build --sdist</code>
+                            <!-- <pre data-id="code-animation"><code class="hljs txt" data-trim><script type="text/template">
+                        $ python -m build --sdist
+                        * Creating isolated environment: venv+pip...
+                        * Installing packages in isolated environment:
+                        - py-build-cmake~=0.5.0
+                        * Getting build dependencies for sdist...
+                        * Building sdist...
+                        Successfully built py_build_cmake_example-0.5.0.tar.gz
+                    </script></code></pre> -->
+                        </li>
+                        <li><b>Install package in the current environment</b>: <code>pip install .</code></li>
+                        <li><b>Install package in developer/editable mode</b>: <code>pip install -e .</code></li>
+                    </ul>
+                </section>
+                <section class="full" data-background-iframe="https://tttapa.github.io/py-build-cmake">
+                </section>
+                <section class="full">
+                    <h4>py-build-cmake</h4>
+                    <hr>
+                    <ul>
+                        <img src="py-build-cmake-logo.svg" style="float: right; margin-right: -2em;">
+                        <li><b>What does <code>py-build-cmake</code> actually do?</b></code>
+                            <ul>
+                                <li>Implements the <span class=alert>PEP 517 build backend</span> API for
+                                    interoperability with packaging tools like Pip</li>
+                                <li>Processes <span class=alert>metadata</span> from <code>pyproject.toml</code> to
+                                    determine how to build and package the project</li>
+                                <li>Installs any <span class=alert>C/C++ build dependencies</span> <small
+                                        class=rmrk>(beta)</small></li>
+                                <li>Invokes <span class=alert>CMake</span> to <span class=alert>configure</span>, <span
+                                        class=alert>build</span> and <span class=alert>install</span> the project</li>
+                                <li>Sets the necessary <span class=alert>CMake hints</span> to select the appropriate
+                                    version of Python</li>
+                                <li><span class=alert>Installs</span> the Python source files, extension modules and
+                                    other resources into a Wheel package</li>
+                                <li>Provides hooks for <span class=alert>editable installs</span> (automatic re-building
+                                    on import)</li>
+                            </ul>
+                        </li>
+                    </ul>
+                </section>
+            </section>
+
+            <section>
+                <section id="sec-publishing">
+                    <h3>Publishing Python packages</h3>
+                    <hr>
+                </section>
+
+                <section class="full">
+                    <h4>Publishing Python packages to the Python Package Index (PyPI)</h4>
+                    <hr>
+                    <ul>
+                        <li><b>Python Package Index (PyPI)</b>
+                            <ul>
+                                <li>Main repository for publishing and distributing Python packages</li>
+                                <li>Hosts both source distributions and pre-compiled Wheel packages</li>
+                                <li>Default repository for Pip and other package managers</li>
+                            </ul>
+                        </li>
+                        <li><b>Publishing to PyPI</b>
+                            <ul>
+                                <li>Write a <span class=alert>CI/CD workflow</span><br><small class=rmrk>(e.g. GitHub
+                                        actions)</small></li>
+                                <li><span class=alert>Register</span> the workflow with PyPI <br><small
+                                        class=rmrk><em>(Account &gt; Publishing &gt; Add a new pending
+                                            publisher)</em></small></li>
+                                <li>Upload packages from CI/CD workflow using <span class=alert>trusted
+                                        publishing</span> <small class=rmrk>(<a
+                                            href="https://docs.pypi.org/trusted-publishers/">docs.pypi.org/trusted-publishers</a>)</small>
+                                </li>
+                            </ul>
+                        </li>
+                    </ul>
+                </section>
+                <section class="full">
+                    <h4>Building Wheel packages for most platforms</h4>
+                    <hr>
+                    <img src="./ci-pipeline.png" style="width: 30em;">
+                </section>
+                <section class="full">
+                    <h4>Building Wheel packages for most platforms</h4>
+                    <hr>
+                    <ul>
+                        <li>Need binary Wheel package for all combinations of <span class=alert>Python versions</span>,
+                            <span class=alert>operating systems</span> and <span class=alert>architectures</span>
+                        </li>
+                        <li>Use <span class=alert><code>cibuildwheel</code></span> <small class=rmrk>(<a
+                                    href="https://github.com/pypa/cibuildwheel">github.com/pypa/cibuildwheel</a>)</small>
+                        </li>
+                        <li>Leverage <span class=alert>CI/CD matrix builds</span></li>
+                        <li><span class=alert>Cache</span> compilation across different Python versions <small
+                                class=rmrk>(e.g. sccache)</small></li>
+                        <li>Consider <span class=alert>cross-compilation</span>
+                            <ul>
+                                <li><small>Uniform workflow from Raspberry Pi to HPC clusters</small></li>
+                                <li><small>Portable GLIBC and Linux version requirements</small></li>
+                                <li><small>Recent compiler releases</small></li>
+                                <li><small>No accidental dependencies on libraries that happen to be present on the
+                                        build machine</small></li>
+                            </ul>
+                        </li>
+                    </ul>
+                </section>
+            </section>
+
+            <section>
+                <section id="sec-dependencies">
+                    <h3>Installing build dependencies</h3>
+                    <hr>
+                </section>
+                <section class="full">
+                    <h4>Installing build dependencies</h4>
+                    <hr>
+                    <small><code>CMakeLists.txt</code></small>
+                    <pre data-id="code-animation"><code class="hljs cmake" data-trim data-line-numbers="6"><script type="text/template">
+                    cmake_minimum_required(VERSION 3.25)
+                    project(py-build-cmake-example VERSION 0.5.0)
+
+                    # Find the Python interpreter, development files and the pybind11 library
+                    find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module)
+                    find_package(pybind11 REQUIRED)
+
+                    # Compile the Python extension module
+                    pybind11_add_module(add_module MODULE "src/ext/add_module.cpp")
+                    target_compile_definitions(add_module PRIVATE
+                        MODULE_NAME=add_module VERSION_INFO="${PROJECT_VERSION}")
+
+                    # Install the module into the package directory
+                    install(TARGETS add_module EXCLUDE_FROM_ALL
+                            COMPONENT python_modules
+                            DESTINATION ${PY_BUILD_CMAKE_IMPORT_NAME})
+                </script></code></pre>
+                </section>
+                <section class="full">
+                    <h4>Installing build dependencies</h4>
+                    <hr>
+                    <ul>
+                        <li><b>Where to locate dependencies?</b>
+                            <ul>
+                                <li><span class=alert>Manual</span> or system-wide installation</li>
+                                <li>Installation as <span class=alert>Python build requirement</span></li>
+                                <li>Automated installation using <span class=alert><code>cibuildwheel</code> pre-build
+                                        hook</span></li>
+                                <li>Automated installation using a <span class=alert>C++ package manager</span> <small
+                                        class=rmrk>(e.g. Conan)</small></li>
+                            </ul>
+                        </li><br>
+                        <li>System libraries may not be portable <code>&emsp;→</code> <b>prefer installation from
+                                source</b></li>
+                        <li>Users may be building from an sdist <code>&emsp;→</code> <b>prefer automated
+                                installation</b></li>
+                        <li>Reproducibility <code>&emsp;→</code> <b>prefer a package manager with lock files</b></li>
+                    </ul>
+                </section>
+                <section class="full">
+                    <h4>Installing build dependencies</h4>
+                    <hr>
+                    <ul>
+                        <li><b>Experimental Conan integration in <code>py-build-cmake</code></b>
+                            <ul>
+                                <li><small><a
+                                            href="https://github.com/tttapa/py-build-cmake/tree/conan/examples/pybind11-project-conan">github.com/tttapa/py-build-cmake/tree/conan/examples/pybind11-project-conan</a></small>
+                                </li>
+                            </ul>
+                        </li>
+                        <code>pyproject.toml</code>
+                        <pre data-id="code-animation"><code class="hljs toml" data-trim data-line-numbers=""><script type="text/template">
+                        [build-system]
+                        requires = ["py-build-cmake~=0.6.0a2", "conan~=2.21.0"]
+                        build-backend = "py_build_cmake.build"
+
+                        [tool.py-build-cmake.conan.cmake]
+                        minimum_version = "4.1"
+                        build_type = "Release"
+                        install_components = ["python_modules"]
+                    </script></code></pre>
+                        <code>conanfile.txt</code>
+                        <pre data-id="code-animation"><code class="hljs ini" data-trim data-line-numbers=""><script type="text/template">
+                        [requires]
+                        pybind11/3.0.1
+                        [generators]
+                        CMakeDeps
+                        CMakeToolchain
+                        [layout]
+                        cmake_layout
+                    </script></code></pre>
+                    </ul>
+                </section>
+            </section>
+
+            <section>
+                <section class="full" id="sec-conclusion">
+                    <h4>Conclusion</h4>
+                    <hr>
+                    <ul style="width: 85%;">
+                        <img src="py-build-cmake-logo.svg" style="float: right; margin-right: -2em; width: 3em">
+                        <li>Writing <span class=alert>Python bindings</span> for your project is easy and useful</li>
+                        <li>The <span class=alert><code>py-build-cmake</code></span> package simplifies the packaging
+                            process</li>
+                        <li>Try out a modern <span class=alert>package manager</span> like Conan</li>
+                        <li>Build and release packages to PyPI using a <span class=alert>CI/CD pipeline</span> with
+                            <span class=alert>trusted publishing</span>
+                        </li>
+                        <li>Check out the <span class=alert><code>py-build-cmake</code> example projects</span>:
+                            <img src="logo_banner_inkscape.svg"
+                                style="float: right; margin-right: -2em; margin-top: 1.1em; width: 9em">
+                            <ul>
+                                <li style="font-size: 90%;"><a
+                                        href="https://tttapa.github.io/py-build-cmake/examples">tttapa.github.io/py-build-cmake/examples</a>
+                                </li>
+                                <li style="font-size: 90%;"><a
+                                        href="https://github.com/tttapa/py-build-cmake-example">github.com/tttapa/py-build-cmake-example</a>
+                                </li>
+                                <li style="font-size: 90%;"><a
+                                        href="https://github.com/kul-optec/alpaqa">github.com/kul-optec/alpaqa</a>
+                                    <small class=rmrk>(nonconvex numerical optimization solver)</small>
+                                </li>
+                                <li style="font-size: 90%;"><a
+                                        href="https://github.com/kul-optec/QPALM">github.com/kul-optec/QPALM</a> <small
+                                        class=rmrk>(quadratic programming solver)</small></li>
+                                <li style="font-size: 90%;"><a
+                                        href="https://github.com/kul-optec/hyhound">github.com/kul-optec/hyhound</a>
+                                    <small class=rmrk>(Cholesky factorization updates)</small>
+                                </li>
+                            </ul>
+                        </li>
+                        <li>Please <span class=alert>reach out</span>! &emsp; <a href="https://github.com/tttapa"><code>@tttapa</code></a> on
+                                GitHub</small></li>
+                    </ul>
+                </section>
+            </section>
+
+        </div>
+    </div>
+
+    <script src="node_modules/reveal.js/dist/reveal.js"></script>
+    <script src="node_modules/reveal.js/plugin/zoom/zoom.js"></script>
+    <script src="node_modules/reveal.js/plugin/notes/notes.js"></script>
+    <script src="node_modules/reveal.js/plugin/search/search.js"></script>
+    <script src="node_modules/reveal.js/plugin/markdown/markdown.js"></script>
+    <script src="node_modules/reveal.js/plugin/highlight/highlight.js"></script>
+    <script>
+
+        // Also available as an ES module, see:
+        // https://revealjs.com/initialization/
+        Reveal.initialize({
+            controls: true,
+            progress: true,
+            center: true,
+            hash: true,
+
+            // The "normal" size of the presentation, aspect ratio will
+            // be preserved when the presentation is scaled to fit different
+            // resolutions. Can be specified using percentage units.
+            width: 960 * 1.5,
+            height: 600 * 1.5,
+            // height: 540 * 1.6,
+
+            // Factor of the display size that should remain empty around
+            // the content
+            margin: 0.04,
+
+            // Bounds for smallest/largest possible scale to apply to content
+            minScale: 0.2,
+            maxScale: 2.0,
+
+            // Learn about plugins: https://revealjs.com/plugins/
+            plugins: [RevealZoom, RevealNotes, RevealSearch, RevealMarkdown, RevealHighlight]
+        });
+
+    </script>
+
+</body>
+
+</html>
